@@ -1,0 +1,95 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import Module, { ConfigFields, exchange } from "./index.js";
+import { configFieldSchema } from "@companion-module/base/host-api";
+const { url, key, pin } = process.env;
+test("Secret configuration and HTTPS only", async () => {
+  for (const f of ConfigFields) configFieldSchema.parse(f);
+  assert.throws(() => exchange({ url: "http://localhost" }, "k"));
+  assert.throws(() => exchange({ url: "https://localhost", pin: "bad" }, "k"));
+});
+test(
+  "Live HTTPS Companion SDK and disposable Innstilling server",
+  { skip: process.env.INNSTILLING_TEST_SERVER !== "disposable" || !url },
+  async () => {
+    const context = new Proxy(
+      { _isInstanceContext: true, id: "cc", label: "Test" },
+      {
+        get: (obj, k) =>
+          obj[k] ??
+          ((...args) => {
+            obj["last_" + k] = args;
+          }),
+      },
+    );
+    const m = new Module(context);
+    try {
+      await assert.rejects(
+        exchange(
+          { url, pin: "0".repeat(64) },
+          key,
+          null,
+          AbortSignal.timeout(3000),
+        ),
+        /mismatch/,
+      );
+      await m.init({ url, pin }, true, { key });
+      assert.ok(m.state?.server, JSON.stringify(context.last_updateStatus));
+      const [defs] = context.last_setActionDefinitions;
+      const [fb] = context.last_setFeedbackDefinitions;
+      assert.equal(fb.blocked.callback(), true);
+      assert.equal(
+        Object.keys(context.last_setPresetDefinitions[1]).length >= 8,
+        true,
+      );
+      if (process.env.disabled === "yes") {
+        const status = context.last_updateStatus[0];
+        assert.equal(m.state.configured, false);
+        await defs.toggle_osc.callback();
+        assert.equal(m.state.osc, true);
+        assert.equal(m.state.configured, true);
+        await defs.toggle_osc.callback();
+        assert.equal(m.state.configured, false);
+        assert.equal(context.last_updateStatus[0], status);
+        assert.equal(m.state.server, true);
+        assert.equal(m.state.osc, false);
+
+        return;
+      }
+      const presets = context.last_setPresetDefinitions[1];
+      assert.equal(presets.toggle_osc.steps[0].down[0].actionId, "toggle_osc");
+      assert.equal(presets.toggle_osc.feedbacks[1].style.text, "OSC OFF");
+      m.lastStatus = 0;
+      await defs.toggle_osc.callback();
+      assert.equal(m.state.osc, false);
+      await m.sync();
+      await defs.toggle_osc.callback();
+      assert.equal(m.state.osc, true);
+      await defs.toggle_osc.callback();
+      assert.equal(m.state.osc, false);
+      await defs.toggle_show.callback();
+      assert.equal(m.state.performance, true);
+      await defs.toggle_show.callback();
+      assert.equal(fb.unlocked.callback(), true);
+      await Promise.all([defs.allow.callback(), defs.block.callback()]);
+      assert.equal(fb.blocked.callback(), true);
+      await defs.allow.callback();
+      assert.equal(fb.osc.callback(), true);
+      await defs.lock.callback();
+      assert.equal(fb.osc.callback(), false);
+      assert.equal(fb.performance.callback(), true);
+      await defs.unlock.callback();
+      await defs.select.callback({ options: { show: 1 } });
+      assert.equal(m.state.show, 1);
+      await defs.toggle_focus.callback();
+      assert.ok(m.state.run);
+      await defs.toggle_focus.callback();
+      assert.ok(m.state.run);
+      assert.match(context.last_setVariableValues[0].error, /óyfirfarið/);
+      await defs.block.callback();
+      assert.equal(m.state.osc, false);
+    } finally {
+      await m.destroy();
+    }
+  },
+);

@@ -1,0 +1,22 @@
+{
+  "name": "companion-module-instilling-server",
+  "version": "1.1.1",
+  "description": "Bitfocus Companion connection for Innstilling Server",
+  "main": "index.js",
+  "scripts": {
+    "test": "node --test test.mjs",
+    "build": "companion-module-build"
+  },
+  "keywords": [],
+  "author": "davidthr",
+  "license": "MIT",
+  "dependencies": {
+    "@companion-module/base": "^2.3.0"
+  },
+  "devDependencies": {
+    "@companion-module/tools": "^3.2.2"
+  },
+  "type": "module",
+  "repository": "https://github.com/davidthr/companion-module-instilling-server",
+  "bugs": "https://github.com/davidthr/companion-module-instilling-server/issues"
+}
