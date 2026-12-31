@@ -90,6 +90,17 @@ export function exchange(config, key, body, signal) {
               typeof data.error === "string"
             )
               throw Object.assign(Error(data.error), { refused: true });
+            if (body?.action === "autosave") {
+              if (
+                res.statusCode !== 200 ||
+                (body.op === "status"
+                  ? !Array.isArray(data.boards)
+                  : data.accepted !== true)
+              )
+                throw Error(data.error || "Eos Autosave unavailable");
+              resolve(data);
+              return;
+            }
             if (
               res.statusCode !== 200 ||
               !Array.isArray(data.shows) ||
@@ -117,7 +128,8 @@ const actions = {
 };
 const feedback = {
   server: "SERVER",
-  eos: "EOS",
+  eos: "Eos OSC · receiving",
+  eosSilent: "Eos OSC · no recent data",
   osc: "OSC ON",
   blocked: "OSC OFF",
   performance: "SHOW",
@@ -126,6 +138,41 @@ const feedback = {
   unlocked: "SHOW OFF",
 };
 const style = (bgcolor) => ({ color: 0xffffff, bgcolor });
+const archiveButtons = {
+  backup: "BACKUP NOW",
+  automatic: "AUTOSAVE",
+  osc: "OSC",
+  save_backup: "SAVE & BACKUP",
+  status: "STATUS",
+  last: "LAST BACKUP",
+};
+export function archiveStyle(board, kind, show) {
+  const badge = (text, bg = 0x273542) => ({ ...style(bg), text });
+  if (!board) return badge(archiveButtons[kind] + "\n?");
+  if (kind === "last") {
+    const when = board.success ? new Date(board.success * 1000) : null;
+    return badge(
+      when
+        ? "LAST UTC\n" + when.toISOString().slice(5, 16).replace("T", "\n")
+        : "LAST\n—",
+    );
+  }
+  if (kind === "automatic" || kind === "osc")
+    return badge(
+      archiveButtons[kind] + (board[kind] ? "\nON" : "\nOFF"),
+      board[kind] ? 0x13745f : 0x384450,
+    );
+  if (show || board.state === "paused") return badge("SHOW\nPAUSED", 0x92400e);
+  if (board.state === "busy") return badge("BACKING\nUP", 0x145a92);
+  if (kind === "save_backup" && (!board.osc || !board.macro))
+    return badge(board.osc ? "NO MACRO" : "OSC OFF");
+  if (kind !== "status") return badge(archiveButtons[kind]);
+  if (board.state === "error" || board.state === "partial")
+    return badge(board.state === "partial" ? "PARTIAL" : "ERROR", 0xad3434);
+  if (board.warning) return badge("WARNING", 0x92400e);
+  return board.state === "ok" ? badge("OK", 0x13745f) : badge("IDLE");
+}
+
 export default class Innstilling extends InstanceBase {
   getConfigFields() {
     return ConfigFields;
@@ -140,14 +187,49 @@ export default class Innstilling extends InstanceBase {
           "osc",
           "server",
           "eos",
+          "eos_osc_status",
           "performance",
           "error",
         ].map((id) => [id, { name: id }]),
       ),
     );
     this.setFeedbackDefinitions(
-      Object.fromEntries(
-        Object.entries(feedback).map(([id, name]) => [
+      Object.fromEntries([
+        [
+          "archive",
+          {
+            type: "advanced",
+            name: "Eos Autosave · board status",
+            affectedProperties: ["text", "color", "bgcolor"],
+            options: [
+              {
+                id: "board",
+                type: "number",
+                label: "Board ID",
+                min: 1,
+                max: 2147483647,
+                default: 1,
+              },
+              {
+                id: "kind",
+                type: "dropdown",
+                label: "Display",
+                default: "status",
+                choices: Object.entries(archiveButtons).map(([id, label]) => ({
+                  id,
+                  label,
+                })),
+              },
+            ],
+            callback: ({ options }) =>
+              archiveStyle(
+                this.activeBoard(options.board),
+                options.kind,
+                this.state?.performance,
+              ),
+          },
+        ],
+        ...Object.entries(feedback).map(([id, name]) => [
           id,
           {
             type: "boolean",
@@ -157,7 +239,7 @@ export default class Innstilling extends InstanceBase {
             callback: () => !!this.state?.[id],
           },
         ]),
-      ),
+      ]),
     );
     await this.configUpdated(config, secrets);
   }
@@ -173,6 +255,10 @@ export default class Innstilling extends InstanceBase {
     this.controller = new AbortController();
     this.queue = Promise.resolve();
     this.busy = false;
+    this.boards = [];
+    this.archivePoll = null;
+    this.archiveWrite = false;
+    this.archiveAt = 0;
     this.catalog = null;
     this.publish(null, "");
     this.updateStatus(InstanceStatus.Connecting);
@@ -181,12 +267,95 @@ export default class Innstilling extends InstanceBase {
     }, 1800);
     await this.sync();
   }
+  activeBoard(id) {
+    if (!this.state || !this.archiveAt || Date.now() - this.archiveAt > 6000)
+      return null;
+    return this.boards.find((b) => b.id === Number(id));
+  }
+  async pollArchive() {
+    if (
+      this.archivePoll ||
+      this.archiveWrite ||
+      !this.controller ||
+      this.state?.autosaveApi !== 1
+    )
+      return;
+    const ticket = (this.archivePoll = new AbortController());
+    try {
+      const response = await exchange(
+        this.config,
+        this.key,
+        { action: "autosave", op: "status" },
+        AbortSignal.any([
+          ticket.signal,
+          this.controller.signal,
+          AbortSignal.timeout(3000),
+        ]),
+      );
+      if (this.archivePoll !== ticket || !this.controller || !this.state)
+        return;
+      if (response.configured !== true) throw Error("Eos Autosave unavailable");
+      this.boards = response.boards.filter(
+        (b) =>
+          Number.isSafeInteger(b?.id) &&
+          b.id > 0 &&
+          typeof b.name === "string" &&
+          typeof b.osc === "boolean" &&
+          typeof b.automatic === "boolean",
+      );
+      this.archiveAt = Date.now();
+      this.updateCatalog(this.state);
+    } catch {
+      if (this.archivePoll === ticket) this.archiveAt = 0;
+    } finally {
+      if (this.archivePoll === ticket) {
+        this.archivePoll = null;
+        this.checkFeedbacks("archive");
+      }
+    }
+  }
+  async controlArchive(id, op) {
+    const b = this.activeBoard(id);
+    if (
+      !b ||
+      this.archiveWrite ||
+      this.state.performance ||
+      ["paused", "busy"].includes(b.state) ||
+      (op === "save_backup" && (!b.osc || !b.macro))
+    ) {
+      this.log("warn", "Check Eos Autosave status, SHOW lock and save macro");
+      return;
+    }
+    const owner = this.controller;
+    const body = { action: "autosave", id: b.id, op };
+    if (op === "automatic" || op === "osc") body.enabled = !b[op];
+    this.archiveWrite = true;
+    this.archivePoll?.abort();
+    this.archivePoll = null;
+    try {
+      await exchange(
+        this.config,
+        this.key,
+        body,
+        AbortSignal.any([owner.signal, AbortSignal.timeout(3500)]),
+      );
+    } catch (error) {
+      if (owner === this.controller) this.log("warn", error.message);
+    } finally {
+      if (owner === this.controller) {
+        this.archiveWrite = false;
+        this.archiveAt = 0;
+        await this.pollArchive();
+      }
+    }
+  }
   publish(s, error) {
     if (s) this.lastStatus = Date.now();
     this.state = s
       ? {
           ...s,
           server: true,
+          eosSilent: s.eos === false,
           blocked: !s.osc,
           idle: !s.run,
           unlocked: !s.performance,
@@ -198,14 +367,20 @@ export default class Innstilling extends InstanceBase {
       run: s?.run || 0,
       server: !!s,
       eos: !!s?.eos,
+      eos_osc_status:
+        s?.eos === true ? "RX" : s?.eos === false ? "NO DATA" : "UNKNOWN",
       osc: !!s?.osc,
       performance: !!s?.performance,
       error,
     });
-    this.checkFeedbacks(...Object.keys(feedback));
+    if (s?.autosaveApi !== 1) this.archiveAt = 0;
+    this.checkFeedbacks(...Object.keys(feedback), "archive");
+    Innstilling.prototype.updateCatalog.call(this, s);
+  }
+  updateCatalog(s) {
     if (!s && this.catalog !== null) return;
     const shows = s?.shows || [],
-      key = JSON.stringify(shows);
+      key = JSON.stringify([shows, this.boards?.map((b) => [b.id, b.name])]);
     if (this.catalog === key) return;
     this.catalog = key;
     const definitions = {},
@@ -282,6 +457,14 @@ export default class Innstilling extends InstanceBase {
       );
     }
     for (const id of ["server", "eos"]) add(id, feedback[id], null, id);
+    presets.eos.name = "Eos OSC status";
+    presets.eos.style.text = "EOS OSC\n?";
+    presets.eos.feedbacks[0].style.text = "EOS OSC\nRX";
+    presets.eos.feedbacks.push({
+      feedbackId: "eosSilent",
+      options: {},
+      style: { ...style(0x92400e), text: "EOS OSC\nNO DATA" },
+    });
     if (shows.length) {
       definitions.select = {
         name: "Select show",
@@ -299,6 +482,33 @@ export default class Innstilling extends InstanceBase {
       for (const x of shows)
         add("show_" + x.id, x.name, "select", null, { show: x.id });
     }
+    const archiveGroups = [];
+    for (const board of this.boards || []) {
+      const group = {
+        type: "simple",
+        id: "board_" + board.id,
+        name: board.name,
+        presets: [],
+      };
+      for (const [kind, label] of Object.entries(archiveButtons)) {
+        const id = "archive_" + board.id + "_" + kind;
+        const name = board.name + " · " + label;
+        const action = kind !== "last" && kind !== "status";
+        if (action)
+          definitions[id] = {
+            name,
+            options: [],
+            callback: () => this.controlArchive(board.id, kind),
+          };
+        add(id, name, action ? id : null, null);
+        presets[id].style.text = label + "\n?";
+        presets[id].feedbacks = [
+          { feedbackId: "archive", options: { board: board.id, kind } },
+        ];
+        group.presets.push(id);
+      }
+      archiveGroups.push(group);
+    }
     this.setActionDefinitions(definitions);
     const ids = Object.keys(presets);
     this.setPresetDefinitions(
@@ -309,9 +519,29 @@ export default class Innstilling extends InstanceBase {
           definitions: ids.filter((id) => id.startsWith("toggle_")),
         },
         {
+          id: "connections",
+          name: "Connections",
+          definitions: ["server", "eos"],
+        },
+        ...(archiveGroups.length
+          ? [
+              {
+                id: "autosave",
+                name: "Eos Autosave",
+                definitions: archiveGroups,
+              },
+            ]
+          : []),
+        {
           id: "control",
           name: "Innstilling",
-          definitions: ids.filter((id) => !id.startsWith("toggle_")),
+          definitions: ids.filter(
+            (id) =>
+              !id.startsWith("toggle_") &&
+              !id.startsWith("archive_") &&
+              id !== "server" &&
+              id !== "eos",
+          ),
         },
       ],
       presets,
@@ -373,6 +603,7 @@ export default class Innstilling extends InstanceBase {
           (s.configured === false ? "Enable OSC in server settings" : ""),
       );
       this.updateStatus(InstanceStatus.Ok);
+      void this.pollArchive();
     } catch (e) {
       if (this.poll !== ticket || !this.controller) return;
       this.publish(null, e.message);
