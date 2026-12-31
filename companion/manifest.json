@@ -4,7 +4,7 @@
   "name": "Innstilling Server",
   "shortname": "Innstilling",
   "description": "OSC permission, show lock and focus checklists",
-  "version": "1.1.1",
+  "version": "1.1.2",
   "license": "MIT",
   "repository": "https://github.com/davidthr/companion-module-instilling-server",
   "bugs": "https://github.com/davidthr/companion-module-instilling-server/issues",

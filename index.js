@@ -300,12 +300,18 @@ export default class Innstilling extends InstanceBase {
         add("show_" + x.id, x.name, "select", null, { show: x.id });
     }
     this.setActionDefinitions(definitions);
+    const ids = Object.keys(presets);
     this.setPresetDefinitions(
       [
         {
+          id: "toggles",
+          name: "Toggle",
+          definitions: ids.filter((id) => id.startsWith("toggle_")),
+        },
+        {
           id: "control",
           name: "Innstilling",
-          definitions: Object.keys(presets),
+          definitions: ids.filter((id) => !id.startsWith("toggle_")),
         },
       ],
       presets,

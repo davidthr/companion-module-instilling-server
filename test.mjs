@@ -93,3 +93,27 @@ test(
     }
   },
 );
+
+test("Toggle presets stay grouped before connection and after show discovery", () => {
+  const fixture = {
+    catalog: null,
+    setVariableValues() {},
+    checkFeedbacks() {},
+    setActionDefinitions() {},
+    setPresetDefinitions(groups, presets) {
+      const ids = groups.flatMap(g => g.definitions);
+      assert.deepEqual(ids.sort(), Object.keys(presets).sort());
+      const toggles = groups.find(g => g.name === "Toggle").definitions;
+      assert.deepEqual(toggles, ["toggle_osc", "toggle_show", "toggle_focus"]);
+      for (const id of toggles) {
+        const item = presets[id];
+        assert.equal(item.steps[0].down[0].actionId, id);
+        const label = id.slice(7).toUpperCase();
+        assert.equal(item.style.text, label + " ?");
+        assert.deepEqual(item.feedbacks.map(f => f.style.text), [label + " ON", label + " OFF"]);
+      }
+    },
+  };
+  Module.prototype.publish.call(fixture, null, "");
+  Module.prototype.publish.call(fixture, { shows: [{ id: 1, name: "Test" }] }, "");
+});

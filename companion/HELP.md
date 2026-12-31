@@ -4,3 +4,5 @@ Use one connection per server. OSC Toggle, OSC ON and OSC OFF also control the s
 SHOW locks focus. END SHOW can only lift a lock set by Companion. Choose a show before START. STOP closes the selected checklist only after all channels have been checked. Finish incomplete lists in the app or web.
 
 OSC Toggle, SHOW Toggle and FOCUS Toggle each use one button. The text shows the current server state. A question mark indicates unavailable status. With no recent status, wait for reconnection before pressing again. Select a show before using FOCUS Toggle. The original separate actions remain available. On older servers, enable Allow focus OSC first.
+
+In Presets, open the Toggle category and drag OSC, SHOW or FOCUS onto a button. Each preset handles both directions without a second button.
